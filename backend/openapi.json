@@ -104,6 +104,53 @@
         ]
       }
     },
+    "/ai/assistant": {
+      "post": {
+        "tags": [
+          "AI"
+        ],
+        "summary": "Ask the ticket assistant",
+        "description": "Answers questions from permitted ticket data and proposes comments. Comments are written only after a separate explicit approval request.",
+        "operationId": "assistant_ai_assistant_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AssistantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssistantResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ]
+      }
+    },
     "/health": {
       "get": {
         "tags": [
@@ -814,6 +861,115 @@
   },
   "components": {
     "schemas": {
+      "AssistantApprovalDecision": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 16,
+            "title": "Id"
+          },
+          "decision": {
+            "type": "string",
+            "enum": [
+              "approve",
+              "reject"
+            ],
+            "title": "Decision",
+            "default": "approve"
+          },
+          "comment": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Comment"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id"
+        ],
+        "title": "AssistantApprovalDecision",
+        "description": "Explicit second action approving or rejecting a proposed comment."
+      },
+      "AssistantRequest": {
+        "properties": {
+          "message": {
+            "type": "string",
+            "maxLength": 4000,
+            "title": "Message",
+            "default": ""
+          },
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AssistantApprovalDecision"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "title": "AssistantRequest",
+        "description": "Natural-language request or explicit approval decision."
+      },
+      "AssistantResponse": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "approval_required",
+              "approval_rejected",
+              "step_limit",
+              "unavailable"
+            ],
+            "title": "Status"
+          },
+          "answer": {
+            "type": "string",
+            "title": "Answer"
+          },
+          "pending_approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PendingApprovalInfo"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tool_calls": {
+            "items": {
+              "$ref": "#/components/schemas/ToolCallRecord"
+            },
+            "type": "array",
+            "title": "Tool Calls"
+          },
+          "steps_used": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Steps Used",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "answer"
+        ],
+        "title": "AssistantResponse",
+        "description": "Outcome of one assistant request."
+      },
       "Body_login_auth_token_post": {
         "properties": {
           "grant_type": {
@@ -1033,6 +1189,41 @@
         "type": "object",
         "title": "HealthResponse",
         "description": "Liveness response returned by ``GET /health``."
+      },
+      "PendingApprovalInfo": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "ticket_id": {
+            "type": "integer",
+            "title": "Ticket Id"
+          },
+          "ticket_title": {
+            "type": "string",
+            "title": "Ticket Title"
+          },
+          "comment": {
+            "type": "string",
+            "title": "Comment"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "ticket_id",
+          "ticket_title",
+          "comment",
+          "expires_at"
+        ],
+        "title": "PendingApprovalInfo",
+        "description": "A proposed comment awaiting explicit user approval."
       },
       "SlaSummaryResponse": {
         "properties": {
@@ -1499,6 +1690,49 @@
         ],
         "title": "TokenResponse",
         "description": "Bearer token response for successful authentication."
+      },
+      "ToolCallRecord": {
+        "properties": {
+          "step": {
+            "type": "integer",
+            "minimum": 0.0,
+            "title": "Step"
+          },
+          "tool": {
+            "type": "string",
+            "title": "Tool"
+          },
+          "args": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Args"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "error",
+              "approval_required",
+              "rejected"
+            ],
+            "title": "Status"
+          },
+          "duration_ms": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Duration Ms"
+          }
+        },
+        "type": "object",
+        "required": [
+          "step",
+          "tool",
+          "args",
+          "status",
+          "duration_ms"
+        ],
+        "title": "ToolCallRecord",
+        "description": "Redacted audit record for one MCP tool invocation."
       },
       "TriageRequest": {
         "properties": {

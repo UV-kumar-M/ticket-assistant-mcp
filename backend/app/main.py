@@ -34,9 +34,11 @@ from app.auth import (
 from app.config import settings
 from app.database import get_db
 from app.exceptions import (
+    ApprovalError,
     DuplicateEmailError,
     TicketNotFoundError,
     UserNotFoundError,
+    approval_error_handler,
     duplicate_email_handler,
     http_exception_handler,
     ticket_not_found_handler,
@@ -88,6 +90,7 @@ app = FastAPI(
 )
 app.include_router(ai_router)
 
+app.add_exception_handler(ApprovalError, approval_error_handler)
 app.add_exception_handler(UserNotFoundError, user_not_found_handler)
 app.add_exception_handler(DuplicateEmailError, duplicate_email_handler)
 app.add_exception_handler(TicketNotFoundError, ticket_not_found_handler)

@@ -45,6 +45,21 @@ Provide a persistent, authenticated, role-based REST API for creating and managi
 | `body` | `String(1000)` | `NOT NULL` | Min length 1 |
 | `created_at` | `DateTime(timezone=True)` | `NOT NULL` | UTC timestamp |
 
+### 2.4 `assistant_approvals`
+| Column | Type | Constraints | Notes |
+| --- | --- | --- | --- |
+| `id` | `Integer` | Primary Key | Auto-increment |
+| `token_hash` | `String(64)` | `UNIQUE`, `NOT NULL`, Indexed | Hex SHA-256 of the raw single-use approval token; raw token is never stored |
+| `user_id` | `Integer` | `FK -> users.id (ON DELETE CASCADE)`, `NOT NULL`, Indexed | Caller who may approve |
+| `ticket_id` | `Integer` | `FK -> tickets.id (ON DELETE CASCADE)`, `NOT NULL`, Indexed | Target ticket |
+| `comment_body` | `String(1000)` | `NOT NULL` | Exact proposed comment text, trimmed |
+| `comment_hash` | `String(64)` | `NOT NULL` | Hex SHA-256 of `comment_body` |
+| `status` | `String(20)` | `NOT NULL`, Indexed, default/server default `"pending"` | `pending \| used \| rejected` |
+| `created_at` | `DateTime(timezone=True)` | `NOT NULL` | UTC issue time |
+| `expires_at` | `DateTime(timezone=True)` | `NOT NULL`, Indexed | UTC expiry (`created_at + ASSISTANT_APPROVAL_TTL_SECONDS`) |
+| `used_at` | `DateTime(timezone=True)` | nullable | Set only when consumed |
+| `comment_id` | `Integer` | `FK -> comments.id (ON DELETE SET NULL)`, nullable, UNIQUE, Indexed | Audit link to the one created comment |
+
 ## 3. Authentication & JWT Contract
 - **Password Hashing:** `pwdlib.PasswordHash.recommended()` (Argon2id with per-password random salt). Plaintext passwords are never stored, logged, or returned.
 - **Token Signing:** `PyJWT` (`HS256`) using `SECRET_KEY` loaded from `.env` / environment variables via `pydantic-settings` (`SecretStr`).
@@ -68,6 +83,7 @@ Provide a persistent, authenticated, role-based REST API for creating and managi
 | `DELETE /tickets/{id}` | `401` | `403` | `403` | `204` |
 | `POST /tickets/{id}/comments` | `401` | `201` | `403` | `201` |
 | `GET /tickets/{id}/comments` | `401` | `200` | `403` | `200` |
+| `POST /ai/assistant` | `401` | `200` (tools scoped to own tickets; approvals for own proposals only) | `200` (tools scoped to own tickets) | `200` (all tickets) |
 
 ## 5. API Endpoints
 
@@ -92,6 +108,7 @@ Provide a persistent, authenticated, role-based REST API for creating and managi
 ### AI (Authenticated)
 - `POST /ai/triage` -> `200 OK`: Body `{ title, description }` (same bounds as ticket title/description). Requires authenticated user (`employee` or `agent`). Masks emails/phones before any provider call. Returns `{ category, priority, suggested_reply, source }` where `source` is `"ai"` or `"manual triage"`. On provider timeout/malformed output/missing key/transient failure, returns the safe fallback: `category="general"`, `priority="medium"`, non-empty `suggested_reply`, `source="manual triage"` (never a 5xx for provider failure).
 - `POST /ai/chat` -> `200 OK`: Body `{ messages: [{ role: "user"|"assistant", content }] }` (1..20 messages; client `system` role rejected with `422`). Requires authenticated user. Masks every message before provider access, prepends server-controlled system prompt, and streams plain-text assistant deltas as `text/plain; charset=utf-8` (`Cache-Control: no-cache`, `Connection: keep-alive`, `X-Accel-Buffering: no`). On missing provider/pre-stream failure returns a readable unavailable message; on mid-stream failure appends an interruption notice and closes normally. Auth/validation failures use RFC 9457 Problem Details.
+- `POST /ai/assistant` -> `200 OK`: Body `{ message }` or `{ approval: { id, decision: "approve"|"reject", comment? } }`. Requires authenticated user. Runs at most `ASSISTANT_MAX_STEPS` (default `8`) model turns over exactly `search_tickets`, `get_ticket`, and `add_comment`; employees see only their own tickets, agents see all. Returns `{ status, answer, pending_approval?, tool_calls[], steps_used }` where `status` is `completed | approval_required | approval_rejected | step_limit | unavailable`. Ticket/tool text is untrusted, PII-masked, and sent back inside escaped `<tool_data>` markers. Model-path `add_comment` only creates a single-use pending approval (raw token returned once as `pending_approval.id`; only its SHA-256 is stored). The separate approval path does not call the provider and creates exactly one caller-authored comment via an atomic `pending -> used` transition. Invalid, expired, replayed, rejected, mismatched, cross-user, or deleted-target approvals return `409` Problem Details (`approval-not-found`, `approval-expired`, `approval-used`, `approval-rejected`, `approval-mismatch`) and never write. Provider failure returns `status="unavailable"` with a readable answer (not a 5xx).
 
 ### Comments (Authenticated; Role & Ownership Scoped)
 - `POST /tickets/{ticket_id}/comments` → `201 Created`: Body `{ body }`. `author_id` derived from JWT `current_user.id`.
@@ -118,3 +135,4 @@ Validation errors (`422`) include an `"errors"` array (`[{ "field", "message", "
 5. `uv run python -m ruff check .`, `uv run python -m bandit -r app`, and `uv run python -m pip_audit` pass with zero errors and zero open critical/high findings.
 6. `THREATS.md` documents 5 concrete security threats and their implemented mitigations.
 7. The Alembic migration adds `tickets.sla_due_at` as non-null and backfills existing rows from `created_at` + `priority` with the same weekday-only rule used at runtime.
+8. `POST /ai/assistant` uses only the three MCP tools, bounds provider turns, keeps ticket/tool text untrusted and PII-masked, and writes comments only through a server-owned single-use approval; the eight marked scenarios regenerate `specs/003-mcp-ticket-assistant/scenario-log.md` with all pass results.

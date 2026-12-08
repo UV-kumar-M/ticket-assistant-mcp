@@ -150,6 +150,11 @@ ACCESS_TOKEN_EXPIRE_MINUTES=30
 | `ALGORITHM` | No | `HS256` | JWT signing algorithm. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | No | `30` | Access-token lifetime in minutes. |
 | `CORS_ORIGINS` | No | local Vite origins | JSON array of explicitly allowed browser origins. |
+| `GROQ_API_KEY` | No | — | Provider key for live AI triage/chat/assistant calls. Missing key yields safe fallbacks, not failures. |
+| `GROQ_MODEL` | No | `llama-3.3-70b-versatile` | Provider model used by AI endpoints. |
+| `AI_TIMEOUT_SECONDS` | No | `12` | Per-provider-call timeout. |
+| `ASSISTANT_MAX_STEPS` | No | `8` | Maximum model turns per `POST /ai/assistant` request. |
+| `ASSISTANT_APPROVAL_TTL_SECONDS` | No | `600` | Lifetime of a pending assistant comment approval. |
 
 > **Never commit `.env`.** It is listed in `.gitignore`. The repository ships only
 > `.env.example` with a placeholder value. Tests set their own `SECRET_KEY` before
@@ -614,10 +619,11 @@ code and tests.
 
 ## AI Triage and Support Assistant
 
-The backend exposes two authenticated AI endpoints:
+The backend exposes three authenticated AI endpoints:
 
 - `POST /ai/triage` - accepts `{title, description}` and returns structured `{category, priority, suggested_reply, source}`. Emails/phone numbers are masked server-side before provider calls. On provider failure/timeout/malformed output/missing key, it returns a safe manual-triage fallback (`category="general"`, `priority="medium"`, non-empty reply, `source="manual triage"`).
 - `POST /ai/chat` - accepts `{messages:[{role:"user"|"assistant", content}]}` and streams plain-text assistant deltas (`text/plain; charset=utf-8`). Client-supplied `system` messages are rejected. PII is masked before provider calls. Provider failures return a readable fallback/interruption notice.
+- `POST /ai/assistant` - accepts `{message}` or `{approval:{id, decision, comment?}}`. Runs a bounded model loop over the three server-owned MCP tools `search_tickets`, `get_ticket`, and `add_comment` with the caller's RBAC scope. Ticket text is untrusted and PII-masked. The model can only create a pending approval; a separate explicit approval request creates exactly one caller-authored comment. Returns `{status, answer, pending_approval?, tool_calls[], steps_used}` with `status` in `completed | approval_required | approval_rejected | step_limit | unavailable`. Invalid/expired/replayed/mismatched approvals return `409` Problem Details and never write. See [the trust-boundary guide](../docs/assistant-trust-boundary.md).
 
 Example (PowerShell):
 
