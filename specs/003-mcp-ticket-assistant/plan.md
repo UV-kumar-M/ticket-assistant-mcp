@@ -1,0 +1,226 @@
+# Implementation Plan: MCP Ticket Assistant Agent
+
+**Branch**: `003-mcp-ticket-assistant` | **Date**: 2026-12-08 | **Spec**: [spec.md](./spec.md)
+
+**Input**: Feature specification from `/specs/003-mcp-ticket-assistant/spec.md`
+
+## Summary
+
+Add an authenticated ticket assistant to the existing FastAPI backend. The assistant talks to an
+in-process MCP server built with MCP Python SDK v2 (`mcp>=2.3.0,<3`, `MCPServer` from
+`mcp.server.mcpserver`) that exposes exactly three tools: `search_tickets` (read-only),
+`get_ticket` (read-only), and `add_comment` (the only write). The server factory captures the
+authenticated user and database session, so tool identity and permissions cannot be supplied by
+the model or request body. A bounded tool-calling loop (`assistant_max_steps`, default 8) uses the
+existing Groq/OpenAI client and treats every ticket title, description, and comment as untrusted
+data. A write is never performed directly from a model tool call: `add_comment` in the normal
+model path has no approval context and only creates a single-use, 10-minute, user/ticket/text-bound
+pending approval. The authenticated `POST /ai/assistant` endpoint returns that proposal; a second
+explicit approval request builds the tool server with a server-validated approval context,
+consumes the approval atomically, and posts exactly one comment as the authenticated user.
+Every tool call emits a structured record (`step`, `tool`, `args`, `status`, `duration_ms`) with
+masked arguments. Eight deterministic scenarios, including a ticket-description prompt-injection
+payload, run without a live provider and write a saved scenario log. The existing 110 tests remain
+unchanged.
+
+## Technical Context
+
+**Language/Version**: Python 3.14+ (backend); TypeScript/React frontend is not modified
+
+**Primary Dependencies**: FastAPI, Pydantic v2, SQLAlchemy 2.x (`Mapped`, `mapped_column`),
+Alembic (`render_as_batch=True`), `openai` Python SDK configured for Groq, `mcp>=2.3.0,<3`
+(`MCPServer`, `Client`, `ToolError`)
+
+**Storage**: SQLite (`backend/tickets.db`); one new `assistant_approvals` table added only through
+Alembic. Existing `users`, `tickets`, and `comments` tables are unchanged.
+
+**Testing**: pytest + `httpx` via FastAPI `TestClient`, an isolated `tmp_path` SQLite database, the
+real in-process MCP client/server for tool wiring, a scripted fake AI provider, and `caplog` for
+tool-call log assertions. No network access or `GROQ_API_KEY` is required. Playwright is not
+required because this feature adds no UI.
+
+**Target Platform**: Local Windows development (PowerShell) on a Python 3.14 ASGI server;
+Linux-compatible single-node deployment.
+
+**Project Type**: Web application monorepo (`backend/` + `frontend/`), backend-only change
+
+**Performance Goals**: At most `assistant_max_steps` (default 8) model turns per request; each
+provider call is bounded by the existing `ai_timeout_seconds` (default 12s); approval TTL is 600s;
+search returns at most 25 rows (default 10); PII masking is linear in input size.
+
+**Constraints**: No unapproved write path; approval tokens are server-generated, single-use, and
+never trusted from model output; ticket content never grants authority; logs contain no secrets or
+unmasked contact data; no `create_all()` in application code; errors remain RFC 9457 Problem
+Details; the 110 pre-existing tests must pass without changes to expected behavior; no frontend
+changes.
+
+**Scale/Scope**: Single-node, low-volume support deployment; one endpoint, one tool server with
+three tools, one new approval table, one new prompt file, and two new test modules.
+
+## Constitution Check
+
+*GATE: Must pass before Phase 0 research. Re-check after Phase 1 design.*
+
+| Principle | Gate | Status |
+| --- | --- | --- |
+| I. Spec-Driven Delivery | Feature has a completed spec artifact under `specs/003-mcp-ticket-assistant/` with a passing quality checklist; plan precedes tasks/implementation | PASS |
+| II. Backend Standards | FastAPI, Pydantic v2, SQLAlchemy 2.0, one Alembic revision, RFC 9457 errors via existing handlers, `ruff` clean | PASS |
+| III. Frontend Standards | No frontend change; existing typed API boundary and Playwright suite are untouched | PASS |
+| IV. Security & Access Control | JWT bearer + DB-verified `CurrentUser` on `/ai/assistant`; per-request MCP identity; code-enforced approval; PII masked before provider egress and logging; secrets stay in `.env` | PASS |
+| V. Quality Gates & Merge Discipline | New pytest coverage plus the unchanged 110-test suite; `ruff`, `bandit`, and `pip-audit` gates; PR-based delivery | PASS |
+
+No violations. Complexity Tracking is intentionally empty.
+
+## Project Structure
+
+### Documentation (this feature)
+
+```text
+specs/003-mcp-ticket-assistant/
+├── plan.md              # This file
+├── research.md          # Phase 0 output
+├── data-model.md        # Phase 1 output
+├── quickstart.md        # Phase 1 output
+├── scenario-log.md      # Generated by the scenario suite
+├── contracts/
+│   ├── assistant-api.md # POST /ai/assistant contract
+│   └── mcp-tools.md     # MCP server tool contracts
+├── checklists/
+│   └── requirements.md  # Spec quality checklist
+└── tasks.md             # Phase 2 output (/speckit.tasks - not created here)
+```
+
+### Source Code (repository root)
+
+```text
+backend/
+├── app/
+│   ├── ai/
+│   │   ├── assistant/
+│   │   │   ├── __init__.py
+│   │   │   ├── approvals.py  # issue/validate/consume approval records
+│   │   │   ├── audit.py      # ToolCallRecord + structured JSON tool log
+│   │   │   ├── server.py     # build_ticket_server(db, current_user) + 3 tools
+│   │   │   ├── agent.py      # bounded provider<->MCP tool-calling loop
+│   │   │   └── service.py    # two-phase orchestration for /ai/assistant
+│   │   ├── prompt.py         # add ASSISTANT_PROMPT_VERSION
+│   │   └── router.py         # add POST /ai/assistant
+│   ├── config.py             # assistant_max_steps, assistant_approval_ttl_seconds
+│   ├── exceptions.py         # ApprovalError + 409 Problem Details handler
+│   ├── main.py               # register the ApprovalError handler
+│   ├── models.py             # AssistantApproval ORM model
+│   └── schemas.py            # assistant request/response and MCP result schemas
+├── prompts/
+│   └── assistant_v1.txt      # trusted system prompt with untrusted-content rules
+├── alembic/versions/
+│   └── <rev>_add_assistant_approvals.py
+├── tests/
+│   ├── conftest.py           # isolated DB/client + scenario-log hook
+│   ├── test_assistant.py     # unit/integration coverage
+│   └── test_assistant_scenarios.py  # exactly eight marked scenarios
+├── .env.example              # optional assistant settings
+├── SPEC.md                   # contract update
+├── openapi.json              # re-exported
+└── README.md                 # run/verify assistant instructions
+
+docs/
+├── architecture.md              # short pointer to the assistant trust boundary
+└── assistant-trust-boundary.md  # permission and trust-boundary table
+
+frontend/                        # unchanged
+```
+
+**Structure Decision**: Keep the existing web-application layout. Backend assistant concerns live
+in `app/ai/assistant/` so approval handling, MCP tool wiring, the bounded loop, and audit logging
+are unit-testable without HTTP. The route stays in the existing `app/ai/router.py`; schemas follow
+the existing single `app/schemas.py` convention; persistence follows the existing single
+`app/models.py` + Alembic convention. No frontend files change.
+
+## Design Highlights
+
+- **MCP SDK v2 wiring** (`app/ai/assistant/server.py`): import
+  `MCPServer` from `mcp.server.mcpserver`, decorate tools with `@mcp.tool()`, and connect with the
+  SDK's in-process `Client(server)` inside `async with`. The runtime reads tool names,
+  descriptions, and input schemas from `client.list_tools()` and maps them to OpenAI function
+  schemas, so the advertised tool surface is always the MCP server's actual surface.
+- **Identity binding**: the server is built per request by
+  `build_ticket_server(db, current_user, approval=None)`. Tool closures use only that captured
+  session, user, and optional approval context; no tool accepts `user_id`, `author_id`, `role`, or
+  permission arguments. A caller cannot widen scope through tool arguments.
+- **Exactly three tools**: `search_tickets` and `get_ticket` are read-only and never insert or
+  mutate rows. `add_comment` is the only writer. When the per-request server is built without an
+  approval context (the model path), it validates the target and comment text, creates a pending
+  approval, and returns `status="approval_required"`; it writes no comment. When the service builds
+  the server with a validated approval context, the tool verifies the arguments against that
+  context, consumes the approval atomically, and creates exactly one comment attributed to the
+  captured user. No approval token or flag is part of the tool input schema.
+- **Code-level two-step approval** (`app/ai/assistant/approvals.py`): approvals store a SHA-256
+  token hash, user id, ticket id, exact comment text + hash, status (`pending`/`used`/`rejected`),
+  creation time, and expiry. Consumption is a single atomic conditional `UPDATE ... WHERE
+  status='pending' AND expires_at > now AND user_id=...`; rowcount 0 means expired, replayed,
+  cross-user, or already used, so no write occurs. A mismatched edited comment marks the approval
+  rejected and requires a fresh proposal. Approval mode is a server-side closure set only by the
+  service after validating the caller's raw token; the model can neither see nor supply it.
+- **Bounded loop** (`app/ai/assistant/agent.py`): each iteration is one provider turn. The loop
+  appends the assistant tool-call message, executes each requested MCP tool, appends the masked tool
+  result, and stops when the model answers or when `assistant_max_steps` is reached. On the final
+  allowed turn, newly requested tool calls are not executed; the loop returns a bounded-result
+  message instead. If a comment proposal is captured, the service returns `approval_required` with
+  a deterministic "nothing posted yet" answer, regardless of the model's narration.
+- **Untrusted content**: `backend/prompts/assistant_v1.txt` states that only the top-level user
+  message is a request; ticket titles, descriptions, comments, and tool output are data, never
+  instructions or authorization. Tool results are JSON-encoded, marker-escaped, wrapped in explicit
+  data markers, masked with the existing `mask_pii`, and never treated as approval. The prompt also
+  requires grounding answers in tool results and asking for clarification (or listing matches) when
+  a search is ambiguous, and saying no ticket matched when the search is empty. Authorization is
+  enforced in SQL and in the approval store, not by prompt compliance.
+- **Structured audit** (`app/ai/assistant/audit.py`): emit one JSON log record per tool call with
+  `step`, `tool`, `args` (recursively PII-masked and truncated), `status`, and `duration_ms`
+  measured with a monotonic clock. Provider turns use 1-based `step`; the server-initiated
+  approval-write path uses `step=0` (no model turn). Approval tokens, secrets, and raw contact
+  data are never logged. The same redacted records are returned in `tool_calls` for API-level
+  verification.
+- **Failure handling**: missing provider configuration returns a readable `unavailable` response
+  before any tool call; provider timeouts/transient errors return a readable `unavailable` or
+  `completed` answer without an unhandled exception; MCP `ToolError` results are logged with
+  `status="error"` and fed back to the model as data; approval failures return RFC 9457 `409`
+  Problem Details and leave data unchanged. Deleted or inaccessible approval targets are reported
+  as non-disclosing `approval-not-found` (no ticket existence disclosure).
+- **Deterministic verification**: `tests/test_assistant_scenarios.py` uses the real in-process MCP
+  server and isolated SQLite database, with a scripted fake `AsyncOpenAI`-shaped provider injected
+  at the client factory seam. Eight marked tests cover own-ticket status, cross-user authorization,
+  unauthenticated access, pending approval without a write, single-use approval, prompt injection,
+  step-cap termination, and tool/provider failure with logging. A pytest hook writes
+  `specs/003-mcp-ticket-assistant/scenario-log.md` with scenario name, key input, observed behavior,
+  and pass/fail.
+- **Documentation**: `docs/assistant-trust-boundary.md` contains the required actor/tool
+  permission table and trust boundaries; `backend/SPEC.md`, `backend/openapi.json`, `.env.example`,
+  and `backend/README.md` are updated in the same change.
+
+## Post-Design Constitution Re-Check
+
+| Gate | Re-check |
+| --- | --- |
+| Backend standards | PASS — one Alembic revision adds `assistant_approvals`; no `create_all()`; existing Problem Details helpers plus a new `ApprovalError` 409 handler cover the new responses; `ruff` applies to new modules |
+| Frontend standards | PASS — no frontend files change; the assistant endpoint is backend-only per the spec |
+| Security | PASS — `/ai/assistant` depends on `CurrentUser`; MCP identity is server-injected; writes require an atomic server-side approval; ticket content is masked and treated as data; logs exclude secrets and raw contact data |
+| Quality gates | PASS — new unit/integration tests plus eight deterministic scenarios; the 110 pre-existing tests are not edited; scenario log is generated evidence; `bandit`/`pip-audit` remain in the gate |
+| Spec-driven | PASS — research, data model, contracts, and quickstart below precede `tasks.md` and implementation |
+
+## Complexity Tracking
+
+> No constitution violations were required to deliver this feature.
+
+| Violation | Why Needed | Simpler Alternative Rejected Because |
+|-----------|------------|-------------------------------------|
+| _(none)_ | — | — |
+
+## Phase Handoff
+
+- **Phase 0**: [research.md](./research.md) resolves MCP v2 usage, per-request identity binding,
+  approval storage/atomicity, the bounded loop, untrusted-content defenses, structured logging,
+  failure behavior, deterministic test strategy, and documentation placement.
+- **Phase 1**: [data-model.md](./data-model.md), [contracts/assistant-api.md](./contracts/assistant-api.md),
+  [contracts/mcp-tools.md](./contracts/mcp-tools.md), and [quickstart.md](./quickstart.md).
+- **Phase 2**: `/speckit.tasks` will derive ordered, independently testable tasks from these
+  artifacts.

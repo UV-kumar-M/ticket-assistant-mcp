@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from enum import Enum
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
@@ -309,3 +309,117 @@ class ChatRequest(BaseModel):
     """Conversation context sent to the support assistant."""
 
     messages: Annotated[list[ChatMessage], Field(min_length=1, max_length=20)]
+
+
+AssistantOutcome = Literal[
+    "completed",
+    "approval_required",
+    "approval_rejected",
+    "step_limit",
+    "unavailable",
+]
+ToolCallStatus = Literal["ok", "error", "approval_required", "rejected"]
+
+
+class AssistantApprovalDecision(BaseModel):
+    """Explicit second action approving or rejecting a proposed comment."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    id: Annotated[str, Field(min_length=16, max_length=128)]
+    decision: Literal["approve", "reject"] = "approve"
+    comment: Annotated[str | None, Field(max_length=1000)] = None
+
+
+class AssistantRequest(BaseModel):
+    """Natural-language request or explicit approval decision."""
+
+    model_config = ConfigDict(str_strip_whitespace=True)
+
+    message: Annotated[str, Field(max_length=4000)] = ""
+    approval: AssistantApprovalDecision | None = None
+
+    @model_validator(mode="after")
+    def require_message_when_no_approval(self) -> AssistantRequest:
+        """Reject blank messages unless the request is an approval decision."""
+        if self.approval is None and not self.message.strip():
+            raise ValueError("message is required when approval is absent")
+        return self
+
+
+class PendingApprovalInfo(BaseModel):
+    """A proposed comment awaiting explicit user approval."""
+
+    id: str
+    ticket_id: int
+    ticket_title: str
+    comment: str
+    expires_at: UTCDatetime
+
+
+class ToolCallRecord(BaseModel):
+    """Redacted audit record for one MCP tool invocation."""
+
+    step: Annotated[int, Field(ge=0)]
+    tool: str
+    args: dict[str, Any]
+    status: ToolCallStatus
+    duration_ms: Annotated[float, Field(ge=0)]
+
+
+class AssistantResponse(BaseModel):
+    """Outcome of one assistant request."""
+
+    status: AssistantOutcome
+    answer: str
+    pending_approval: PendingApprovalInfo | None = None
+    tool_calls: list[ToolCallRecord] = Field(default_factory=list)
+    steps_used: Annotated[int, Field(ge=0)] = 0
+
+
+class TicketSummary(BaseModel):
+    """Scoped ticket summary returned by ``search_tickets``."""
+
+    id: int
+    title: str
+    status: TicketStatus
+    priority: TicketPriority
+    category: TicketCategory
+    updated_at: UTCDatetime
+
+
+class SearchTicketsResult(BaseModel):
+    """Bounded search result returned by ``search_tickets``."""
+
+    items: list[TicketSummary]
+    total: Annotated[int, Field(ge=0)]
+
+
+class CommentView(BaseModel):
+    """Ticket comment exposed to the assistant."""
+
+    id: int
+    author_id: int
+    body: str
+    created_at: UTCDatetime
+
+
+class TicketDetail(TicketSummary):
+    """Ticket detail returned by ``get_ticket``."""
+
+    description: str
+    reporter_id: int
+    created_at: UTCDatetime
+    comments: list[CommentView]
+
+
+class AddCommentResult(BaseModel):
+    """Result of ``add_comment`` in proposal or created mode."""
+
+    status: Literal["approval_required", "created"]
+    approval_id: str | None = None
+    ticket_id: int
+    ticket_title: str
+    comment: str
+    comment_id: int | None = None
+    expires_at: UTCDatetime | None = None

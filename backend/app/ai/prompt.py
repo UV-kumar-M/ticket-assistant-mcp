@@ -7,6 +7,7 @@ from pathlib import Path
 
 TRIAGE_PROMPT_VERSION = "triage_v1"
 SUPPORT_CHAT_PROMPT_VERSION = "support_chat_v1"
+ASSISTANT_PROMPT_VERSION = "assistant_v1"
 _PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
 
 

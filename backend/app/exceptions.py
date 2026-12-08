@@ -45,6 +45,16 @@ class TicketNotFoundError(DomainError):
         super().__init__(f"Ticket with id {ticket_id} does not exist.")
 
 
+class ApprovalError(DomainError):
+    """Raised for invalid, expired, replayed, or mismatched approvals."""
+
+    def __init__(self, code: str, title: str, detail: str) -> None:
+        self.code = code
+        self.title = title
+        self.detail_text = detail
+        super().__init__(detail)
+
+
 class ValidationErrorDetail(BaseModel):
     """A single field-level validation failure."""
 
@@ -130,6 +140,19 @@ async def ticket_not_found_handler(
         title="Ticket Not Found",
         status_code=404,
         detail=str(exc),
+    )
+
+
+async def approval_error_handler(
+    request: Request, exc: ApprovalError
+) -> JSONResponse:
+    """Return ``409`` Problem Details for an invalid approval transition."""
+    return _problem_response(
+        request,
+        problem_type=f"approval-{exc.code}",
+        title=exc.title,
+        status_code=409,
+        detail=exc.detail_text,
     )
 
 

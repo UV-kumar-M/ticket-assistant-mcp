@@ -24,7 +24,7 @@ SQLite file for local runs: `backend/tickets.db`. Secrets stay in `backend/.env`
 
 ## Database and Alembic
 
-SQLAlchemy 2.0 models (`User`, `Ticket`, `Comment`) live in `backend/app/models.py`. `app/database.py` exposes the engine, `SessionLocal`, and `get_db()`. Schema changes are Alembic revisions only (`render_as_batch=True` for SQLite). Application startup does not call `create_all()`.
+SQLAlchemy 2.0 models (`User`, `Ticket`, `Comment`, `AssistantApproval`) live in `backend/app/models.py`. `app/database.py` exposes the engine, `SessionLocal`, and `get_db()`. Schema changes are Alembic revisions only (`render_as_batch=True` for SQLite). Application startup does not call `create_all()`.
 
 ```powershell
 cd backend
@@ -33,6 +33,12 @@ uv run python -m app.seed
 ```
 
 Tests override `get_db` onto a disposable SQLite file under `tmp_path` and do not write `tickets.db`.
+
+## MCP ticket assistant
+
+`POST /ai/assistant` runs a bounded model/MCP tool loop over exactly three server-owned tools (`search_tickets`, `get_ticket`, `add_comment`). Each request builds an in-process server bound to the caller's session and identity, so RBAC and ticket ownership are enforced in the tool queries rather than by the model. Ticket text is treated as untrusted data.
+
+Writes are two-step: the model can only create a pending row in `assistant_approvals`; a separate explicit approval request performs the atomic `pending -> used` transition and inserts exactly one caller-authored comment. See [`docs/assistant-trust-boundary.md`](assistant-trust-boundary.md) for the party/capability matrix, approval lifecycle, and logging rules.
 
 ## JWT auth, RBAC, and ownership
 

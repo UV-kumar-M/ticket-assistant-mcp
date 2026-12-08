@@ -12,6 +12,13 @@ phone numbers are PII-masked (`[EMAIL]`/`[PHONE]`) before any external provider 
 AI failures degrade gracefully. A 20-ticket offline evaluation scores structured-output validity,
 category accuracy, token usage, and latency (`backend/eval/run_eval.py` → `backend/eval/report.json`).
 
+**MCP Ticket Assistant (Day 15):** `POST /ai/assistant` runs an in-process MCP Python SDK v2 server
+exposing `search_tickets`, `get_ticket`, and approval-gated `add_comment` tools. A bounded
+`assistant_max_steps` provider/tool loop treats ticket and tool content as untrusted data
+(PII-masked and marker-escaped) and records structured tool-call audit logs. Proposed comments are
+never written directly: the server stores an atomic single-use human approval in
+`assistant_approvals`, and only an explicit approve decision posts the comment.
+
 **Stack:** FastAPI + SQLAlchemy 2.0 + Alembic + SQLite (`backend/`), React 19 + TypeScript strict +
 Vite (`frontend/`). JWT bearer auth (HS256), Argon2id passwords, RFC 9457 Problem Details errors.
 AI uses Groq's OpenAI-compatible API (`openai` SDK, configurable via `GROQ_API_KEY`/`GROQ_MODEL`).
@@ -19,14 +26,16 @@ AI uses Groq's OpenAI-compatible API (`openai` SDK, configurable via `GROQ_API_K
 ## Directory layout
 
 ```text
-ticket-app-sdd/
+ticket-assistant-mcp/
 ├── backend/                  # FastAPI API, Alembic migrations, pytest suite, SPEC.md/openapi.json
 │   ├── app/ai/               # Triage, streaming support chat, PII masking
+│   │   └── assistant/        # MCP Ticket Assistant agent/server/approvals/audit
 │   └── eval/                 # 20-ticket synthetic set, run_eval.py, report.json
 ├── frontend/                 # React SPA, typed API client, hooks, Playwright E2E tests
 ├── specs/001-sla-tracking/   # SLA feature spec, plan, tasks, data model, quickstart, contract
 ├── specs/002-ai-triage-streaming/ # AI triage/chat feature artifacts and contracts
-├── docs/                     # architecture.md (system wiring and conventions)
+├── specs/003-mcp-ticket-assistant/ # MCP assistant spec artifacts and scenario-log.md
+├── docs/                     # architecture.md and assistant-trust-boundary.md
 ├── .cursor/rules/            # Cursor rules: backend-fastapi, frontend-react, project-conventions
 └── AGENTS.md                 # Repo map, commands, and cross-cutting gotchas
 ```
@@ -82,7 +91,8 @@ Development-only credentials; never reuse them in a deployed environment.
 
 ```powershell
 # Backend (from backend/)
-uv run python -m pytest -v        # integration, AuthZ matrix, SLA, AI triage/chat/PII, eval, seed
+uv run python -m pytest -v        # 138 backend tests (110 existing + 20 assistant + 8 scenarios)
+uv run python -m pytest tests/test_assistant_scenarios.py -v -m scenario
 uv run python -m ruff check .
 uv run python -m bandit -r app
 uv run python -m pip_audit
@@ -102,4 +112,4 @@ usage and mean/p95 latency in `eval/report.json`.
 
 ## Pull request
 
-Feature delivery for SLA tracking: [PR #1](https://github.com/UV-kumar-M/ticket-app-sdd/pull/1)
+MCP Ticket Assistant (Day 15) delivery for `ticket-assistant-mcp` (PR link TBD).

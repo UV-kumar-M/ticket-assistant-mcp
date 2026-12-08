@@ -26,6 +26,8 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr | None = None
     groq_model: str = "llama-3.3-70b-versatile"
     ai_timeout_seconds: float = Field(default=12.0, gt=0)
+    assistant_max_steps: int = Field(default=8, ge=1, le=20)
+    assistant_approval_ttl_seconds: int = Field(default=600, gt=0)
 
     @field_validator("cors_origins")
     @classmethod
